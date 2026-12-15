@@ -1,0 +1,58 @@
+---
+argument_specs:
+  main:
+    short_description: Install and configure Postfix
+    options:
+      anro_postfix_package:
+        type: str
+        default: postfix
+        description: Package name
+      anro_postfix_service:
+        type: str
+        default: postfix
+        description: Service name
+      anro_postfix_myhostname:
+        type: str
+        default: ''
+        description: SMTP hostname; empty uses discovered FQDN
+      anro_postfix_relayhost:
+        type: str
+        default: ''
+        description: Relay destination; empty means direct delivery
+      anro_postfix_inet_interfaces:
+        type: str
+        default: loopback-only
+        description: Listening interfaces
+      anro_postfix_inet_protocols:
+        type: str
+        default: all
+        description: IP protocol selection
+        choices:
+          - all
+          - ipv4
+          - ipv6
+      anro_postfix_mynetworks:
+        type: str
+        default: 127.0.0.0/8, [::1]/128
+        description: Trusted SMTP client networks
+      anro_postfix_smtp_tls_security_level:
+        type: str
+        default: may
+        description: Outbound TLS policy
+        choices:
+          - none
+          - may
+          - encrypt
+          - dane
+          - dane-only
+          - fingerprint
+          - verify
+          - secure
+      anro_postfix_service_enabled:
+        type: bool
+        default: true
+        description: Enable service at boot
+      anro_postfix_extra_parameters:
+        type: dict
+        default: {}
+        description: Additional string-valued main.cf parameters; override defaults

@@ -1,0 +1,5 @@
+---
+exclude_paths:
+  - .venv/
+  - .cache/
+# Native postconf is necessary; no equivalent builtin module exists.

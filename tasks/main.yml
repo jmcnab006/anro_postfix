@@ -1,0 +1,102 @@
+---
+# Reject untested OS families before changing the target.
+- name: Check supported operating system
+  ansible.builtin.assert:
+    that:
+      - >-
+        (ansible_facts.os_family == 'RedHat' and ansible_facts.distribution_major_version in ['8', '9']) or
+        (ansible_facts.distribution == 'Ubuntu' and ansible_facts.distribution_version in ['22.04', '24.04']) or
+        (ansible_facts.distribution == 'Debian' and ansible_facts.distribution_major_version == '12')
+    fail_msg: Unsupported operating system for anro_postfix.
+
+# Prevent Debian-family package installation from asking interactive questions.
+# policy_rc_d prevents the package from starting Postfix before configuration.
+- name: Install Postfix on Debian family
+  ansible.builtin.apt:
+    name: "{{ anro_postfix_package }}"
+    state: present
+    update_cache: true
+    cache_valid_time: 3600
+    policy_rc_d: 101
+  environment:
+    DEBIAN_FRONTEND: noninteractive
+  when: ansible_facts.os_family == 'Debian'
+
+# The package module selects the native package manager automatically.
+- name: Install Postfix on RedHat family
+  ansible.builtin.package:
+    name: "{{ anro_postfix_package }}"
+    state: present
+  when: ansible_facts.os_family == 'RedHat'
+
+# default(..., true) replaces an empty hostname with the discovered FQDN.
+# combine merges dictionaries; right-hand keys override left-hand keys.
+# Explicit relay restrictions prevent an unauthenticated open relay by default.
+- name: Build desired Postfix configuration
+  ansible.builtin.set_fact:
+    _anro_postfix_parameters: >-
+      {{ {'myhostname': anro_postfix_myhostname | default(ansible_facts.fqdn, true),
+          'relayhost': anro_postfix_relayhost,
+          'inet_interfaces': anro_postfix_inet_interfaces,
+          'inet_protocols': anro_postfix_inet_protocols,
+          'mynetworks': anro_postfix_mynetworks,
+          'smtp_tls_security_level': anro_postfix_smtp_tls_security_level,
+          'smtpd_relay_restrictions': 'permit_mynetworks, permit_sasl_authenticated, defer_unauth_destination'}
+         | combine(anro_postfix_extra_parameters) }}
+
+# dict2items exposes each dictionary entry as item.key and item.value.
+# Restrict keys and reject multiline values to prevent configuration injection.
+- name: Validate Postfix parameter names and values
+  ansible.builtin.assert:
+    that:
+      - item.key is match('^[a-z][a-z0-9_]*$')
+      - item.value is string
+      - "'\n' not in item.value and '\r' not in item.value"
+  loop: "{{ _anro_postfix_parameters | dict2items }}"
+  no_log: true
+
+# Read effective values, including Postfix defaults. argv avoids shell expansion.
+# register stores one result per loop item; changed_when marks this as read-only.
+- name: Read current Postfix parameters
+  ansible.builtin.command:
+    argv:
+      - postconf
+      - -h
+      - "{{ item.key }}"
+  loop: "{{ _anro_postfix_parameters | dict2items }}"
+  register: _anro_postfix_current
+  changed_when: false
+  check_mode: false
+  no_log: true
+
+# Each registered result contains stdout and the original item dictionary.
+# postconf -e edits main.cf natively, preserving unrelated parameters.
+# Compare exact values before writing to ensure repeat runs are idempotent.
+- name: Apply changed Postfix parameters
+  ansible.builtin.command:
+    argv:
+      - postconf
+      - -e
+      - "{{ item.item.key }} = {{ item.item.value }}"
+  loop: "{{ _anro_postfix_current.results }}"
+  when: item.stdout != item.item.value
+  changed_when: true
+  notify: Restart Postfix
+  no_log: true
+
+# Validate configuration and required filesystem permissions before restarting.
+- name: Check Postfix configuration
+  ansible.builtin.command: postfix check
+  changed_when: false
+  when: not ansible_check_mode
+
+# Run notified handlers now, rather than waiting for the end of the play.
+- name: Apply pending service changes
+  ansible.builtin.meta: flush_handlers
+
+# Ensure the daemon runs and configure whether it starts at boot.
+- name: Ensure Postfix service is running
+  ansible.builtin.service:
+    name: "{{ anro_postfix_service }}"
+    state: started
+    enabled: "{{ anro_postfix_service_enabled }}"

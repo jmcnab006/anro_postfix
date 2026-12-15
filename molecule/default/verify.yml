@@ -1,0 +1,77 @@
+---
+- name: Verify Postfix installation and configuration
+  hosts: all
+  become: true
+  gather_facts: false
+  vars:
+    anro_postfix_expected_parameters:
+      myhostname: mail.example.test
+      relayhost: '[relay.example.test]:25'
+      inet_interfaces: loopback-only
+      inet_protocols: ipv4
+      mynetworks: '127.0.0.0/8, [::1]/128'
+      smtp_tls_security_level: encrypt
+      smtpd_relay_restrictions: 'permit_mynetworks, permit_sasl_authenticated, defer_unauth_destination'
+      message_size_limit: '20480000'
+      myorigin: example.test
+  tasks:
+    # Collect installed packages using the native package database.
+    - name: Gather package facts
+      ansible.builtin.package_facts:
+        manager: auto
+    - name: Assert Postfix is installed
+      ansible.builtin.assert:
+        that: "'postfix' in ansible_facts.packages"
+    # postconf -h returns only the effective parameter value.
+    - name: Read configured parameters
+      ansible.builtin.command:
+        argv: [postconf, -h, "{{ item.key }}"]
+      loop: "{{ anro_postfix_expected_parameters | dict2items }}"
+      register: anro_postfix_actual_parameters
+      changed_when: false
+    # Each result contains the original dictionary entry in item.item.
+    - name: Assert expected parameter values
+      ansible.builtin.assert:
+        that: item.stdout == item.item.value
+        fail_msg: "Unexpected value for {{ item.item.key }}"
+      loop: "{{ anro_postfix_actual_parameters.results }}"
+    - name: Validate Postfix configuration
+      ansible.builtin.command: postfix check
+      changed_when: false
+    - name: Check daemon status
+      ansible.builtin.command: postfix status
+      changed_when: false
+    # Gather the current service state without modifying the system.
+    # Service facts include runtime state and boot enablement status.
+    - name: Gather service facts
+      ansible.builtin.service_facts:
+
+    # Verify that the Postfix systemd unit exists and is enabled at boot.
+    # Bracket notation is required because the service name contains a period.
+    # The first assertion prevents subsequent assertions from referencing
+    # an undefined dictionary key if the service is missing.
+    - name: Verify Postfix service is enabled
+      ansible.builtin.assert:
+        that:
+          - "'postfix.service' in ansible_facts.services"
+          - ansible_facts.services['postfix.service'].status == 'enabled'
+        fail_msg: Postfix service is missing or not enabled at boot.
+        success_msg: Postfix service is enabled at boot.
+
+    # A real TCP connection proves the local SMTP listener is accepting connections.
+    - name: Verify local SMTP listener
+      ansible.builtin.wait_for:
+        host: 127.0.0.1
+        port: 25
+        timeout: 15
+    # Inspect listening sockets to ensure SMTP is not exposed on all interfaces.
+    - name: Inspect SMTP listening sockets
+      ansible.builtin.command: ss -H -ltn 'sport = :25'
+      register: anro_postfix_smtp_sockets
+      changed_when: false
+    - name: Assert loopback-only SMTP binding
+      ansible.builtin.assert:
+        that:
+          - "'127.0.0.1:25' in anro_postfix_smtp_sockets.stdout"
+          - "'0.0.0.0:25' not in anro_postfix_smtp_sockets.stdout"
+          - "'*:25' not in anro_postfix_smtp_sockets.stdout"

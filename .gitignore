@@ -1,0 +1,6 @@
+.venv/
+.cache/
+.molecule/
+__pycache__/
+*.retry
+.idea

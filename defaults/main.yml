@@ -1,0 +1,14 @@
+---
+# Package and service names are identical on the supported distributions.
+anro_postfix_package: postfix
+anro_postfix_service: postfix
+# Empty hostname uses the system hostname; empty relayhost means direct delivery.
+anro_postfix_myhostname: ""
+anro_postfix_relayhost: ""
+anro_postfix_inet_interfaces: loopback-only
+anro_postfix_inet_protocols: all
+anro_postfix_mynetworks: "127.0.0.0/8, [::1]/128"
+anro_postfix_smtp_tls_security_level: may
+anro_postfix_service_enabled: true
+# Additional main.cf settings override the corresponding defaults below.
+anro_postfix_extra_parameters: {}
