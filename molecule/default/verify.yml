@@ -6,11 +6,11 @@
   vars:
     anro_postfix_expected_parameters:
       myhostname: mail.example.test
-      relayhost: '[relay.example.test]:25'
+      relayhost: '[127.0.0.1]:2525'
       inet_interfaces: loopback-only
       inet_protocols: ipv4
       mynetworks: '127.0.0.0/8, [::1]/128'
-      smtp_tls_security_level: encrypt
+      smtp_tls_security_level: may
       smtpd_relay_restrictions: 'permit_mynetworks, permit_sasl_authenticated, defer_unauth_destination'
       message_size_limit: '20480000'
       myorigin: '$mydomain'
@@ -57,7 +57,7 @@
       loop: "{{ anro_postfix_expected_parameters | dict2items }}"
 
     # stat exposes owner/mode for the source and its generated hash database.
-    # The role intentionally protects both because maps may contain credentials.
+    # This nonsecret test map opts into daemon group read access.
     - name: Inspect managed Postfix lookup files
       ansible.builtin.stat:
         path: "{{ anro_postfix_lookup_path }}"
@@ -68,15 +68,15 @@
         loop_var: anro_postfix_lookup_path
       register: anro_postfix_lookup_stats
 
-    # Every map must exist and be root-only. Mode 0600 is checked as a string
+    # Both files must exist and allow only root and postfix group access. Mode 0640 is checked as a string
     # because Ansible stat represents POSIX permissions in octal notation.
     - name: Assert protected Postfix lookup files
       ansible.builtin.assert:
         that:
           - anro_postfix_lookup_stat.stat.exists
           - anro_postfix_lookup_stat.stat.pw_name == 'root'
-          - anro_postfix_lookup_stat.stat.gr_name == 'root'
-          - anro_postfix_lookup_stat.stat.mode == '0600'
+          - anro_postfix_lookup_stat.stat.gr_name == 'postfix'
+          - anro_postfix_lookup_stat.stat.mode == '0640'
       loop: "{{ anro_postfix_lookup_stats.results }}"
       loop_control:
         loop_var: anro_postfix_lookup_stat
@@ -161,3 +161,80 @@
           - "'127.0.0.1:25' in anro_postfix_smtp_sockets.stdout"
           - item.split()[3] == '127.0.0.1:25'
       loop: "{{ anro_postfix_smtp_sockets.stdout_lines }}"
+
+    # Run a private loopback receiver, not an external SMTP service. Async
+    # execution lets Postfix deliver while the verifier polls for receipt.
+    - name: Create SMTP probe directory
+      ansible.builtin.tempfile:
+        state: directory
+        prefix: anro_postfix_probe_
+      register: anro_postfix_probe
+
+    - name: Exercise end-to-end SMTP delivery
+      block:
+        # The same helper runs as receiver and submitting SMTP client.
+        - name: Install SMTP probe helper
+          ansible.builtin.copy:
+            src: smtp_probe.py
+            dest: "{{ anro_postfix_probe.path }}/smtp_probe.py"
+            mode: '0600'
+
+        - name: Start isolated SMTP receiver
+          ansible.builtin.command:
+            argv:
+              - python3
+              - "{{ anro_postfix_probe.path }}/smtp_probe.py"
+              - receive
+              - "{{ anro_postfix_probe.path }}/receipt.json"
+          async: 90
+          poll: 0
+          changed_when: true
+          register: anro_postfix_receiver
+
+        # A TCP readiness connection is harmless to the test receiver.
+        - name: Wait for isolated SMTP receiver
+          ansible.builtin.wait_for:
+            host: 127.0.0.1
+            port: 2525
+            timeout: 15
+
+        # Submission alone is not sufficient; receipt below proves delivery.
+        - name: Submit test message through Postfix
+          ansible.builtin.command:
+            argv: [python3, "{{ anro_postfix_probe.path }}/smtp_probe.py", send]
+          changed_when: true
+
+        - name: Wait for delivered message
+          ansible.builtin.wait_for:
+            path: "{{ anro_postfix_probe.path }}/receipt.json"
+            timeout: 60
+
+        - name: Read delivered SMTP envelope and payload
+          ansible.builtin.slurp:
+            src: "{{ anro_postfix_probe.path }}/receipt.json"
+          register: anro_postfix_receipt
+
+        # Decode the receiver's JSON, not Postfix logs, to prove routing and
+        # canonical rewriting were actually applied to the delivered message.
+        - name: Assert delivered message and rewritten sender
+          ansible.builtin.assert:
+            that:
+              - anro_postfix_delivery.sender == '<external@example.test>'
+              - anro_postfix_delivery.recipient == '<recipient@remote.example.test>'
+              - "'anro-postfix-delivery-marker' in anro_postfix_delivery.message"
+          vars:
+            anro_postfix_delivery: "{{ anro_postfix_receipt.content | b64decode | from_json }}"
+
+        - name: Wait for receiver completion
+          ansible.builtin.async_status:
+            jid: "{{ anro_postfix_receiver.ansible_job_id }}"
+          register: anro_postfix_receiver_result
+          until: anro_postfix_receiver_result.finished | bool
+          retries: 15
+          delay: 2
+      always:
+        # Remove test artifacts; the async receiver has a bounded lifetime.
+        - name: Remove SMTP probe directory
+          ansible.builtin.file:
+            path: "{{ anro_postfix_probe.path }}"
+            state: absent

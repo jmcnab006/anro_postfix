@@ -1,0 +1,223 @@
+---
+# Refuse alternate or redirected configuration roots: all managed paths must
+# refer to the same trusted directory, including the native postconf writes.
+- name: Read Postfix configuration directory
+  ansible.builtin.command:
+    argv: [postconf, -h, config_directory]
+  register: _anro_postfix_directory
+  changed_when: false
+
+- name: Inspect Postfix configuration directory
+  ansible.builtin.stat:
+    path: /etc/postfix
+    follow: false
+  register: _anro_postfix_directory_stat
+
+- name: Assert trusted Postfix configuration directory
+  ansible.builtin.assert:
+    that:
+      - _anro_postfix_directory.stdout == '/etc/postfix'
+      - _anro_postfix_directory_stat.stat.isdir | default(false)
+      - _anro_postfix_directory_stat.stat.uid == 0
+      - not _anro_postfix_directory_stat.stat.wgrp
+      - not _anro_postfix_directory_stat.stat.woth
+
+# Snapshot both source and derived files, including absent databases. The
+# reserved prefix is an ownership convention, not automatic file adoption.
+- name: Build deployment path list
+  ansible.builtin.set_fact:
+    _anro_postfix_paths: >-
+      {{ ['main.cf'] + (anro_postfix_files | map(attribute='name') | list)
+         + (anro_postfix_files | selectattr('postmap', 'defined')
+            | selectattr('postmap') | map(attribute='name')
+            | map('regex_replace', '$', '.db') | list)
+         + (['main.cf.backup'] if anro_postfix_backup | bool else []) }}
+    _anro_postfix_files_changed: false
+    _anro_postfix_snapshot_ready: false
+
+# lstat detects symlinks rather than their targets; reject hard links and
+# nonregular objects as well. Existing role-owned maps must be root-only.
+- name: Inspect all deployment paths
+  ansible.builtin.stat:
+    path: "/etc/postfix/{{ item }}"
+    follow: false
+    get_checksum: false
+  loop: "{{ _anro_postfix_paths }}"
+  register: _anro_postfix_originals
+
+- name: Assert deployment paths are safe
+  ansible.builtin.assert:
+    that:
+      - not item.stat.exists or (item.stat.isreg and item.stat.nlink == 1 and item.stat.uid == 0)
+      - not item.stat.exists or not item.stat.wgrp
+      - not item.stat.exists or not item.stat.woth
+      - >-
+        not item.stat.exists
+        or item.item == 'main.cf'
+        or (item.stat.mode == '0600' and item.stat.gid == 0)
+        or (item.item.startswith('anro_')
+        and item.stat.mode == '0640'
+        and item.stat.gr_name == 'postfix')
+      - item.item != 'main.cf' or item.stat.exists
+    fail_msg: "Unsafe existing Postfix path: {{ item.item }}"
+  loop: "{{ _anro_postfix_originals.results }}"
+  loop_control:
+    label: "{{ item.item }}"
+
+# Ubuntu's wrapper can be active even when the master daemon is not. Record
+# native daemon status and boot enablement separately for recovery.
+- name: Read original Postfix daemon status
+  ansible.builtin.command: postfix status
+  register: _anro_postfix_original_status
+  changed_when: false
+  failed_when: _anro_postfix_original_status.rc not in [0, 1]
+
+- name: Gather original service enablement
+  ansible.builtin.service_facts:
+
+- name: Assert service enablement can be restored
+  ansible.builtin.assert:
+    that:
+      - (anro_postfix_service ~ '.service') in ansible_facts.services
+      - ansible_facts.services[anro_postfix_service ~ '.service'].status in ['enabled', 'disabled']
+
+# A remote private directory preserves binary database bytes without slurp
+# or text decoding. It is removed only after success or successful recovery.
+- name: Create private Postfix recovery directory
+  ansible.builtin.tempfile:
+    state: directory
+    prefix: anro_postfix_
+  register: _anro_postfix_recovery
+  changed_when: false
+
+- name: Snapshot and deploy Postfix resources
+  block:
+    # Copy all existing resources before any mutation; absent paths are
+    # recorded by stat and removed on rollback rather than recreated.
+    - name: Save original Postfix resources
+      ansible.builtin.copy:
+        src: "/etc/postfix/{{ item.item }}"
+        dest: "{{ _anro_postfix_recovery.path }}/{{ item.item }}"
+        remote_src: true
+        mode: '0600'
+      loop: "{{ _anro_postfix_originals.results }}"
+      when: item.stat.exists
+      changed_when: false
+      no_log: "{{ anro_postfix_secure_logging | bool }}"
+
+    # Set this only after every snapshot succeeds so partial snapshots never
+    # trigger restoration over otherwise untouched files.
+    - name: Mark recovery snapshot complete
+      ansible.builtin.set_fact:
+        _anro_postfix_snapshot_ready: true
+
+    # Maps must exist before main.cf can reference them.
+    - name: Configure additional Postfix files
+      ansible.builtin.include_tasks: configure_file.yml
+      loop: "{{ anro_postfix_files }}"
+      loop_control:
+        loop_var: anro_postfix_file
+        label: "{{ anro_postfix_file.name }}"
+
+    - name: Preserve optional previous main.cf
+      ansible.builtin.copy:
+        src: "{{ _anro_postfix_recovery.path }}/main.cf"
+        dest: /etc/postfix/main.cf.backup
+        remote_src: true
+        owner: root
+        group: root
+        mode: '0600'
+      when:
+        - anro_postfix_backup | bool
+        - _anro_postfix_changes | length > 0
+      no_log: "{{ anro_postfix_secure_logging | bool }}"
+
+    # Keep native dollar expressions literal and apply only differing values.
+    - name: Write changed Postfix parameters
+      ansible.builtin.command:
+        argv: "{{ ['postconf', '-e'] + _anro_postfix_changes }}"
+        expand_argument_vars: false
+      when: _anro_postfix_changes | length > 0
+      changed_when: true
+      no_log: "{{ anro_postfix_secure_logging | bool }}"
+
+    # Validate even on no-op runs, before activating any new configuration.
+    - name: Validate Postfix configuration
+      ansible.builtin.command: postfix check
+      changed_when: false
+      no_log: "{{ anro_postfix_secure_logging | bool }}"
+
+    # Synchronous activation is intentional: a deferred handler failure cannot
+    # be caught by this rescue block. No-op convergence only ensures started.
+    - name: Activate validated Postfix configuration
+      ansible.builtin.systemd_service:
+        name: "{{ anro_postfix_service }}"
+        state: "{{ 'restarted' if (_anro_postfix_changes | length > 0 or _anro_postfix_files_changed) else 'started' }}"
+        enabled: "{{ anro_postfix_service_enabled }}"
+
+    # Native status verifies the master process rather than the Ubuntu wrapper.
+    - name: Verify activated Postfix daemon
+      ansible.builtin.command: postfix status
+      changed_when: false
+      register: _anro_postfix_health
+      until: _anro_postfix_health.rc == 0
+      retries: 5
+      delay: 2
+
+  rescue:
+    # A failed snapshot has not modified live resources. For later failures,
+    # restore original binary contents and metadata, then recover service state.
+    - name: Recover original Postfix deployment
+      when: _anro_postfix_snapshot_ready | default(false) | bool
+      block:
+        - name: Restore original Postfix files
+          ansible.builtin.copy:
+            src: "{{ _anro_postfix_recovery.path }}/{{ item.item }}"
+            dest: "/etc/postfix/{{ item.item }}"
+            remote_src: true
+            owner: "{{ item.stat.uid }}"
+            group: "{{ item.stat.gid }}"
+            mode: "{{ item.stat.mode }}"
+          loop: "{{ _anro_postfix_originals.results }}"
+          when: item.stat.exists
+          no_log: "{{ anro_postfix_secure_logging | bool }}"
+
+        # Remove only paths recorded as absent before the deployment.
+        - name: Remove newly created Postfix files
+          ansible.builtin.file:
+            path: "/etc/postfix/{{ item.item }}"
+            state: absent
+          loop: "{{ _anro_postfix_originals.results }}"
+          when: not item.stat.exists
+
+        # Restore boot policy and restart only if the original daemon ran.
+        - name: Restore original Postfix service state
+          ansible.builtin.systemd_service:
+            name: "{{ anro_postfix_service }}"
+            state: "{{ 'restarted' if _anro_postfix_original_status.rc == 0 else 'stopped' }}"
+            enabled: "{{ ansible_facts.services[anro_postfix_service ~ '.service'].status == 'enabled' }}"
+
+        - name: Verify recovered Postfix daemon
+          ansible.builtin.command: postfix status
+          changed_when: false
+          when: _anro_postfix_original_status.rc == 0
+
+    # Keep the recovery directory if restoration itself fails; otherwise
+    # remove the sensitive snapshot before reporting the rejected deployment.
+    - name: Remove completed Postfix recovery snapshot
+      ansible.builtin.file:
+        path: "{{ _anro_postfix_recovery.path }}"
+        state: absent
+      changed_when: false
+
+    - name: Report rejected Postfix deployment
+      ansible.builtin.fail:
+        msg: Postfix deployment failed; original resources were restored if mutation had begun.
+
+# Successful deployment no longer needs its private snapshot. Temporary
+# recovery bookkeeping does not count as a persistent configuration change.
+- name: Remove successful Postfix recovery snapshot
+  ansible.builtin.file:
+    path: "{{ _anro_postfix_recovery.path }}"
+    state: absent
+  changed_when: false

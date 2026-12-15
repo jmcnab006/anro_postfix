@@ -1,0 +1,16 @@
+---
+# Baseline main.cf policy. Inventory overrides individual keys via
+# anro_postfix_conf; keep native Postfix names and string values here.
+anro_postfix_conf_defaults:
+  # Resolve the target hostname at runtime, not on the controller.
+  myhostname: "{{ ansible_facts.fqdn }}"
+  # Empty relayhost selects direct SMTP delivery.
+  relayhost: ""
+  # Restrict inbound SMTP and trusted relay clients to loopback by default.
+  inet_interfaces: loopback-only
+  inet_protocols: all
+  mynetworks: "127.0.0.0/8, [::1]/128"
+  # Opportunistic outbound TLS; stronger policies can be supplied by inventory.
+  smtp_tls_security_level: may
+  # Reject unauthorized relay destinations unless explicitly overridden.
+  smtpd_relay_restrictions: "permit_mynetworks, permit_sasl_authenticated, defer_unauth_destination"

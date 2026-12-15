@@ -4,13 +4,9 @@
   become: true
   gather_facts: true
   # Exercise the supported role inputs, including an additional lookup table.
-  # The relay address is intentionally unreachable: no mail is actually sent.
+  # The relay is a local SMTP sink started by the verifier.
   roles:
     - role: anro_postfix
-      anro_postfix_myhostname: mail.example.test
-      anro_postfix_relayhost: '[relay.example.test]:25'
-      anro_postfix_inet_protocols: ipv4
-      anro_postfix_smtp_tls_security_level: encrypt
       anro_postfix_additional_packages:
         - postfix-pcre
         # iproute2 supplies ss for independent listener verification.
@@ -21,7 +17,13 @@
           content: |
             sender@example.test external@example.test
           postmap: true
-      anro_postfix_extra_parameters:
+          daemon_readable: true
+      # Override selected defaults and add native parameters. Leave loopback,
+      # trusted networks and relay restrictions to exercise the baseline merge.
+      anro_postfix_conf:
+        myhostname: mail.example.test
+        relayhost: '[127.0.0.1]:2525'
+        inet_protocols: ipv4
         message_size_limit: '20480000'
         myorigin: '$mydomain'
         mydomain: example.test

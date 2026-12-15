@@ -5,23 +5,29 @@
   ansible.builtin.assert:
     that:
       - ansible_facts.distribution == 'Ubuntu'
-      - ansible_facts.distribution_version in ['22.04', '24.04']
-    fail_msg: anro_postfix supports Ubuntu 22.04 and 24.04 only.
+      - ansible_facts.distribution_version in ['22.04', '24.04', '26.04']
+    fail_msg: anro_postfix supports Ubuntu 22.04, 24.04 and 26.04 only.
 
-# default(..., true) replaces an empty hostname with the discovered FQDN.
-# combine merges dictionaries; right-hand keys override left-hand keys.
-# Explicit relay restrictions prevent an unauthenticated open relay by default.
+# Reject removed inputs rather than silently ignoring old inventory settings.
+- name: Assert legacy Postfix configuration variables are absent
+  ansible.builtin.assert:
+    that:
+      - anro_postfix_myhostname is not defined
+      - anro_postfix_relayhost is not defined
+      - anro_postfix_inet_interfaces is not defined
+      - anro_postfix_inet_protocols is not defined
+      - anro_postfix_mynetworks is not defined
+      - anro_postfix_smtp_tls_security_level is not defined
+      - anro_postfix_extra_parameters is not defined
+    fail_msg: Migrate legacy Postfix configuration variables to anro_postfix_conf.
+  no_log: "{{ anro_postfix_secure_logging | bool }}"
+
+# combine gives the right-hand dictionary precedence without changing either
+# input. Preserve all baseline keys not explicitly overridden by inventory.
 - name: Build desired Postfix configuration
   ansible.builtin.set_fact:
-    _anro_postfix_parameters: >-
-      {{ {'myhostname': anro_postfix_myhostname | default(ansible_facts.fqdn, true),
-          'relayhost': anro_postfix_relayhost,
-          'inet_interfaces': anro_postfix_inet_interfaces,
-          'inet_protocols': anro_postfix_inet_protocols,
-          'mynetworks': anro_postfix_mynetworks,
-          'smtp_tls_security_level': anro_postfix_smtp_tls_security_level,
-          'smtpd_relay_restrictions': 'permit_mynetworks, permit_sasl_authenticated, defer_unauth_destination'}
-         | combine(anro_postfix_extra_parameters) }}
+    _anro_postfix_parameters: "{{ anro_postfix_conf_defaults | combine(anro_postfix_conf) }}"
+  no_log: "{{ anro_postfix_secure_logging | bool }}"
 
 # dict2items exposes each dictionary entry as item.key and item.value.
 # Restrict keys and reject multiline values to prevent configuration injection.
@@ -35,17 +41,15 @@
   loop: "{{ _anro_postfix_parameters | dict2items }}"
   no_log: "{{ anro_postfix_secure_logging | bool }}"
 
-# Validate additional file descriptors before any target changes. A simple
-# basename and reserved-name check prevent directory traversal and accidental
-# overwrite of the Postfix-generated main.cf or master.cf files. Explicit
+# Validate additional file descriptors before any target changes. The reserved
+# anro_ prefix separates role-owned files from Postfix package files. Explicit
 # boolean checks avoid silently treating arbitrary strings as true or false.
 - name: Validate additional Postfix files
   ansible.builtin.assert:
     that:
-      - anro_postfix_file.name is match('^[A-Za-z0-9][A-Za-z0-9_.-]*$')
-      - anro_postfix_file.name not in ['main.cf', 'master.cf', 'main.cf.backup']
-      - not anro_postfix_file.name.endswith('.db')
+      - anro_postfix_file.name is match('^anro_[A-Za-z0-9][A-Za-z0-9_-]*$')
       - anro_postfix_file.content is string
+      - anro_postfix_file.daemon_readable is not defined or anro_postfix_file.daemon_readable is boolean
       - anro_postfix_file.postmap is not defined or anro_postfix_file.postmap is boolean
     fail_msg: An additional Postfix file has an invalid name, content, or postmap flag.
   loop: "{{ anro_postfix_files }}"
@@ -79,24 +83,6 @@
   environment:
     DEBIAN_FRONTEND: noninteractive
 
-# Initialize the aggregate before looping so a second role invocation in the
-# same play cannot reuse an earlier changed flag and restart unnecessarily.
-- name: Initialize additional Postfix file change tracking
-  ansible.builtin.set_fact:
-    _anro_postfix_files_changed: false
-  when: not ansible_check_mode
-
-# Configure optional files before main.cf so main.cf may safely reference maps
-# that did not exist before convergence. An include keeps each map's source,
-# database, permissions, and changed flag together without parallel lists.
-- name: Configure additional Postfix files
-  ansible.builtin.include_tasks: configure_file.yml
-  loop: "{{ anro_postfix_files }}"
-  loop_control:
-    loop_var: anro_postfix_file
-    label: "{{ anro_postfix_file.name }}"
-  when: not ansible_check_mode
-
 # Read only explicit main.cf entries; implicit defaults must still be persisted.
 # -n emits name = value pairs, including empty values. Keep output private
 # because unrelated existing settings may contain sensitive information.
@@ -127,119 +113,9 @@
     - (item.key ~ ' = ' ~ item.value) | trim not in (_anro_postfix_current.stdout_lines | map('trim') | list)
   no_log: "{{ anro_postfix_secure_logging | bool }}"
 
-# Snapshot the original file in memory before editing. The block restores it
-# on an ordinary task failure; unreachable hosts cannot execute rescue tasks.
-- name: Apply and validate Postfix configuration changes
-  when:
-    - not ansible_check_mode
-    - _anro_postfix_changes | length > 0
-  block:
-    # Discover the actual configuration directory instead of assuming /etc/postfix.
-    - name: Read Postfix configuration directory
-      ansible.builtin.command:
-        argv: [postconf, -h, config_directory]
-      register: _anro_postfix_config_directory
-      changed_when: false
-
-    # Capture ownership and mode so rollback preserves the original metadata.
-    - name: Inspect original Postfix configuration
-      ansible.builtin.stat:
-        path: "{{ _anro_postfix_config_directory.stdout }}/main.cf"
-      register: _anro_postfix_config_stat
-
-    # slurp returns base64-encoded bytes; do not expose configuration contents.
-    - name: Snapshot original Postfix configuration
-      ansible.builtin.slurp:
-        src: "{{ _anro_postfix_config_directory.stdout }}/main.cf"
-      register: _anro_postfix_snapshot
-      no_log: "{{ anro_postfix_secure_logging | bool }}"
-
-    # The optional persistent backup follows the upstream role's on-disk
-    # backup convention. It is deliberately protected with mode 0600 because
-    # main.cf may contain operationally sensitive settings. This is separate
-    # from the in-memory rollback snapshot retained for failed validation.
-    - name: Back up Postfix main.cf before modification
-      ansible.builtin.copy:
-        src: "{{ _anro_postfix_config_directory.stdout }}/main.cf"
-        dest: "{{ _anro_postfix_config_directory.stdout }}/main.cf.backup"
-        remote_src: true
-        owner: root
-        group: root
-        mode: "0600"
-      when: anro_postfix_backup | bool
-      no_log: "{{ anro_postfix_secure_logging | bool }}"
-
-    # List concatenation builds one argv entry per assignment. Disable Ansible
-    # argument expansion so Postfix expressions such as $mydomain stay literal.
-    - name: Write changed Postfix parameters
-      ansible.builtin.command:
-        argv: "{{ ['postconf', '-e'] + _anro_postfix_changes }}"
-        expand_argument_vars: false
-      changed_when: true
-      no_log: "{{ anro_postfix_secure_logging | bool }}"
-
-    # Validate before notifying the restart handler; a failed check must not
-    # schedule a restart of the rejected configuration.
-    - name: Validate changed Postfix configuration
-      ansible.builtin.command: postfix check
-      changed_when: false
-      no_log: "{{ anro_postfix_secure_logging | bool }}"
-
-    # The successful write above is known to have changed configuration.
-    # This notification-only task runs after validation, never on a no-op run.
-    - name: Schedule validated Postfix restart
-      ansible.builtin.debug:
-        msg: Postfix configuration changed and passed validation.
-      changed_when: true
-      notify: Restart Postfix
-
-  rescue:
-    # Restore only when the snapshot succeeded. b64decode reconstructs the
-    # original text; copy uses atomic replacement and restores owner and mode.
-    - name: Restore original Postfix configuration
-      ansible.builtin.copy:
-        content: "{{ _anro_postfix_snapshot.content | b64decode }}"
-        dest: "{{ _anro_postfix_config_directory.stdout }}/main.cf"
-        owner: "{{ _anro_postfix_config_stat.stat.uid }}"
-        group: "{{ _anro_postfix_config_stat.stat.gid }}"
-        mode: "{{ _anro_postfix_config_stat.stat.mode }}"
-      when:
-        - _anro_postfix_snapshot is defined
-        - _anro_postfix_snapshot.content is defined
-      no_log: "{{ anro_postfix_secure_logging | bool }}"
-
-    # A restored file is not a successful deployment. Stop the play explicitly
-    # so automation reports the rejected configuration as a failure.
-    - name: Report failed Postfix configuration update
-      ansible.builtin.fail:
-        msg: Postfix configuration update failed; rollback was attempted if a snapshot was available.
-
-# Validate unchanged installations too, without restarting a healthy daemon.
-- name: Check unchanged Postfix configuration
-  ansible.builtin.command: postfix check
-  changed_when: false
-  when:
-    - not ansible_check_mode
-    - _anro_postfix_changes | length == 0
-
-# A lookup table can change without main.cf changing. Check Postfix before
-# notifying the same restart handler; this preserves validation-first behavior.
-# default(false) safely handles runs where no additional files were provided.
-- name: Schedule Postfix restart for changed lookup files
-  ansible.builtin.debug:
-    msg: Postfix lookup files changed and configuration passed validation.
-  changed_when: true
-  notify: Restart Postfix
-  when:
-    - not ansible_check_mode
-    - _anro_postfix_files_changed | default(false) | bool
-
-# Ensure the daemon runs and configure whether it starts at boot. Skip in
-# check mode because a fresh host may not yet have the service installed.
-# Normal end-of-play handlers restart an existing daemon only after validation.
-- name: Ensure Postfix service is running
-  ansible.builtin.service:
-    name: "{{ anro_postfix_service }}"
-    state: started
-    enabled: "{{ anro_postfix_service_enabled }}"
+# Include the entire deployment in one recovery boundary. The role must
+# activate its own changes synchronously to catch restart failures without
+# flushing unrelated handlers from other roles.
+- name: Deploy Postfix configuration transaction
+  ansible.builtin.include_tasks: deploy.yml
   when: not ansible_check_mode

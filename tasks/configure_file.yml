@@ -1,5 +1,6 @@
 ---
-# Store source lookup files with restrictive permissions. Ansible copy does not
+# Store source lookup files with restrictive permissions. Nonsecret maps may
+# opt into postfix group read access; credentials remain root-only. Ansible copy does not
 # log the content when secure logging is enabled. Never interpolate credentials
 # into a shell command; file.content can instead come from Ansible Vault.
 - name: Install additional Postfix file {{ anro_postfix_file.name }}
@@ -7,8 +8,8 @@
     content: "{{ anro_postfix_file.content }}"
     dest: "/etc/postfix/{{ anro_postfix_file.name }}"
     owner: root
-    group: root
-    mode: "0600"
+    group: "{{ 'postfix' if anro_postfix_file.daemon_readable | default(false) | bool else 'root' }}"
+    mode: "{{ '0640' if anro_postfix_file.daemon_readable | default(false) | bool else '0600' }}"
   register: _anro_postfix_file_copy
   no_log: "{{ anro_postfix_secure_logging | bool }}"
 
@@ -42,8 +43,8 @@
   ansible.builtin.file:
     path: "/etc/postfix/{{ anro_postfix_file.name }}.db"
     owner: root
-    group: root
-    mode: "0600"
+    group: "{{ 'postfix' if anro_postfix_file.daemon_readable | default(false) | bool else 'root' }}"
+    mode: "{{ '0640' if anro_postfix_file.daemon_readable | default(false) | bool else '0600' }}"
     state: file
   register: _anro_postfix_lookup_permissions
   when: anro_postfix_file.postmap | default(false) | bool

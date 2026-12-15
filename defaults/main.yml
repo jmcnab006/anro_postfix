@@ -3,21 +3,11 @@
 anro_postfix_package: postfix
 anro_postfix_service: postfix
 
-# Empty means use the target host's discovered fully qualified hostname.
-anro_postfix_myhostname: ""
+# Native main.cf overrides; role defaults are defined in vars/main.yml.
+anro_postfix_conf: {}
 
-# A blank relayhost selects normal direct SMTP delivery.
-anro_postfix_relayhost: ""
-
-# Listen only on loopback unless an administrator opts into public SMTP.
-anro_postfix_inet_interfaces: loopback-only
-anro_postfix_inet_protocols: all
-anro_postfix_mynetworks: "127.0.0.0/8, [::1]/128"
-anro_postfix_smtp_tls_security_level: may
+# Control boot enablement independently of native Postfix configuration.
 anro_postfix_service_enabled: true
-
-# Extra settings override standard main.cf values; native Postfix keys are used.
-anro_postfix_extra_parameters: {}
 
 # Optional Ubuntu packages, e.g. postfix-pcre for regexp lookup tables.
 anro_postfix_additional_packages: []

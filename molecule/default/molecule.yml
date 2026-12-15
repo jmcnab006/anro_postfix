@@ -13,7 +13,7 @@ dependency:
 driver:
   name: docker
 
-# Both test hosts use systemd as PID 1; cgroups are required for service tests.
+# All test hosts use systemd as PID 1; cgroups are required for service tests.
 # Use only a trusted runner because privileged containers expose host resources.
 platforms:
   - name: postfix-ubuntu2204
@@ -26,6 +26,14 @@ platforms:
     command: /lib/systemd/systemd
   - name: postfix-ubuntu2404
     image: geerlingguy/docker-ubuntu2404-ansible:latest
+    pre_build_image: true
+    privileged: true
+    cgroupns_mode: host
+    volumes:
+      - /sys/fs/cgroup:/sys/fs/cgroup:rw
+    command: /lib/systemd/systemd
+  - name: postfix-ubuntu2604
+    image: geerlingguy/docker-ubuntu2604-ansible:latest
     pre_build_image: true
     privileged: true
     cgroupns_mode: host

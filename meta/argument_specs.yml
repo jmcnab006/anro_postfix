@@ -14,44 +14,19 @@ argument_specs:
         type: str
         default: postfix
         description: Ubuntu Postfix systemd service name.
-      anro_postfix_myhostname:
-        type: str
-        default: ''
-        description: SMTP hostname; empty selects ansible_facts.fqdn.
-      anro_postfix_relayhost:
-        type: str
-        default: ''
-        description: Relay destination; empty means direct SMTP delivery.
-      anro_postfix_inet_interfaces:
-        type: str
-        default: loopback-only
-        description: Network interfaces on which Postfix accepts SMTP connections.
-      anro_postfix_inet_protocols:
-        type: str
-        default: all
-        choices: [all, ipv4, ipv6]
-        description: IP protocols Postfix may use.
-      anro_postfix_mynetworks:
-        type: str
-        default: 127.0.0.0/8, [::1]/128
-        description: Networks trusted for relay restrictions.
-      anro_postfix_smtp_tls_security_level:
-        type: str
-        default: may
-        choices: [none, may, encrypt, dane, dane-only, fingerprint, verify, secure]
-        description: Outbound SMTP TLS security level.
+      anro_postfix_conf:
+        type: dict
+        default: {}
+        description:
+          - Native main.cf parameters overriding anro_postfix_conf_defaults.
+          - Unspecified baseline parameters retain their role-defined values.
+          - Keys are native Postfix names; values must be single-line strings.
+          - Literal Postfix dollar expressions such as $mydomain are preserved.
+          - The config_directory parameter is prohibited.
       anro_postfix_service_enabled:
         type: bool
         default: true
         description: Enable Postfix at boot while keeping the service running.
-      anro_postfix_extra_parameters:
-        type: dict
-        default: {}
-        description:
-          - Additional main.cf parameters, overriding role defaults.
-          - Keys are native Postfix names; values must be single-line strings.
-          - Literal Postfix dollar expressions such as $mydomain are preserved.
-          - The config_directory parameter is prohibited.
       anro_postfix_additional_packages:
         type: list
         elements: str
@@ -63,7 +38,7 @@ argument_specs:
         default: []
         description:
           - Additional root-owned mode 0600 files placed under /etc/postfix.
-          - Only simple base filenames are allowed; main.cf, master.cf and .db names are reserved.
+          - Names must start with anro_ and contain only letters, digits, underscores or hyphens.
           - Files with postmap true generate a hash lookup database (.db).
           - Refer to generated maps using hash:/etc/postfix/NAME in main.cf.
         options:
@@ -75,6 +50,10 @@ argument_specs:
             type: str
             required: true
             description: File content; use Ansible Vault for any credentials.
+          daemon_readable:
+            type: bool
+            default: false
+            description: Allow the postfix group to read nonsecret source and database files (0640).
           postmap:
             type: bool
             default: false

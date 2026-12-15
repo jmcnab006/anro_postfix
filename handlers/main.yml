@@ -1,7 +1,0 @@
----
-# Restart rather than reload: inet_interfaces and inet_protocols require it.
-# The service name is configurable through defaults/main.yml.
-- name: Restart Postfix
-  ansible.builtin.service:
-    name: "{{ anro_postfix_service }}"
-    state: restarted
