@@ -13,15 +13,22 @@
       smtp_tls_security_level: encrypt
       smtpd_relay_restrictions: 'permit_mynetworks, permit_sasl_authenticated, defer_unauth_destination'
       message_size_limit: '20480000'
-      myorigin: example.test
+      myorigin: '$mydomain'
+      mydomain: example.test
+      sender_canonical_maps: hash:/etc/postfix/anro_sender_canonical
   tasks:
     # Collect installed packages using the native package database.
     - name: Gather package facts
       ansible.builtin.package_facts:
         manager: auto
-    - name: Assert Postfix is installed
+    # Test the optional Ubuntu package alongside the core Postfix package.
+    # Package facts inspect dpkg state, not the convergence task's return value.
+    - name: Assert Postfix and optional packages are installed
       ansible.builtin.assert:
-        that: "'postfix' in ansible_facts.packages"
+        that:
+          - "'postfix' in ansible_facts.packages"
+          - "'postfix-pcre' in ansible_facts.packages"
+          - "'iproute2' in ansible_facts.packages"
     # postconf -h returns only the effective parameter value.
     - name: Read configured parameters
       ansible.builtin.command:
@@ -35,9 +42,86 @@
         that: item.stdout == item.item.value
         fail_msg: "Unexpected value for {{ item.item.key }}"
       loop: "{{ anro_postfix_actual_parameters.results }}"
+    # Check explicit entries as well as effective values to catch implicit defaults.
+    - name: Read explicit Postfix parameters
+      ansible.builtin.command:
+        argv: [postconf, -n]
+      register: anro_postfix_explicit_parameters
+      changed_when: false
+
+    # dict2items provides the expected key and value; compare complete lines.
+    - name: Assert explicit Postfix parameter persistence
+      ansible.builtin.assert:
+        that: (item.key ~ ' = ' ~ item.value) in anro_postfix_explicit_parameters.stdout_lines
+        fail_msg: "Missing explicit parameter {{ item.key }}"
+      loop: "{{ anro_postfix_expected_parameters | dict2items }}"
+
+    # stat exposes owner/mode for the source and its generated hash database.
+    # The role intentionally protects both because maps may contain credentials.
+    - name: Inspect managed Postfix lookup files
+      ansible.builtin.stat:
+        path: "{{ anro_postfix_lookup_path }}"
+      loop:
+        - /etc/postfix/anro_sender_canonical
+        - /etc/postfix/anro_sender_canonical.db
+      loop_control:
+        loop_var: anro_postfix_lookup_path
+      register: anro_postfix_lookup_stats
+
+    # Every map must exist and be root-only. Mode 0600 is checked as a string
+    # because Ansible stat represents POSIX permissions in octal notation.
+    - name: Assert protected Postfix lookup files
+      ansible.builtin.assert:
+        that:
+          - anro_postfix_lookup_stat.stat.exists
+          - anro_postfix_lookup_stat.stat.pw_name == 'root'
+          - anro_postfix_lookup_stat.stat.gr_name == 'root'
+          - anro_postfix_lookup_stat.stat.mode == '0600'
+      loop: "{{ anro_postfix_lookup_stats.results }}"
+      loop_control:
+        loop_var: anro_postfix_lookup_stat
+        label: "{{ anro_postfix_lookup_stat.stat.path }}"
+
+    # Verify the actual hash lookup resolves the expected key, rather than
+    # merely checking that postmap was executed or a .db file exists.
+    - name: Query generated Postfix hash lookup database
+      ansible.builtin.command:
+        argv:
+          - postmap
+          - -q
+          - sender@example.test
+          - hash:/etc/postfix/anro_sender_canonical
+        expand_argument_vars: false
+      register: anro_postfix_lookup_query
+      changed_when: false
+
+    # A successful exit code alone is not enough: verify the returned value.
+    - name: Assert generated Postfix hash lookup result
+      ansible.builtin.assert:
+        that:
+          - anro_postfix_lookup_query.stdout == 'external@example.test'
+
+    # Optional persistent backup should capture the previous main.cf before
+    # the role rewrites any managed parameter. The backup is protected too.
+    - name: Inspect Postfix configuration backup
+      ansible.builtin.stat:
+        path: /etc/postfix/main.cf.backup
+      register: anro_postfix_backup_stat
+
+    # Checking the stored copy protects potentially sensitive previous settings.
+    - name: Assert Postfix backup permissions
+      ansible.builtin.assert:
+        that:
+          - anro_postfix_backup_stat.stat.exists
+          - anro_postfix_backup_stat.stat.pw_name == 'root'
+          - anro_postfix_backup_stat.stat.gr_name == 'root'
+          - anro_postfix_backup_stat.stat.mode == '0600'
+
+    # Check configuration and filesystem prerequisites using Postfix itself.
     - name: Validate Postfix configuration
       ansible.builtin.command: postfix check
       changed_when: false
+    # Native status checks the master daemon, not just the systemd wrapper.
     - name: Check daemon status
       ansible.builtin.command: postfix status
       changed_when: false
@@ -69,9 +153,11 @@
       ansible.builtin.command: ss -H -ltn 'sport = :25'
       register: anro_postfix_smtp_sockets
       changed_when: false
+    # Split each socket row into fields; field four is the local endpoint.
+    # Every listener must be loopback, including specific non-wildcard addresses.
     - name: Assert loopback-only SMTP binding
       ansible.builtin.assert:
         that:
           - "'127.0.0.1:25' in anro_postfix_smtp_sockets.stdout"
-          - "'0.0.0.0:25' not in anro_postfix_smtp_sockets.stdout"
-          - "'*:25' not in anro_postfix_smtp_sockets.stdout"
+          - item.split()[3] == '127.0.0.1:25'
+      loop: "{{ anro_postfix_smtp_sockets.stdout_lines }}"

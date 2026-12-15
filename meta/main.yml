@@ -2,18 +2,18 @@
 galaxy_info:
   role_name: anro_postfix
   author: jmcnab006
-  description: Install and configure Postfix SMTP services.
+  description: Install and configure Postfix on Ubuntu.
   license: MIT
   min_ansible_version: '2.16'
   platforms:
-    - name: Debian
-      versions:
-        - bookworm
     - name: Ubuntu
       versions:
         - jammy
-    - name: EL
-      versions:
-        - "9"
-  galaxy_tags: [postfix, mail, smtp, system]
+        - noble
+  galaxy_tags:
+    - postfix
+    - mail
+    - smtp
+    - system
+
 dependencies: []

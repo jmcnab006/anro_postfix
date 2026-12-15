@@ -1,14 +1,34 @@
 ---
-# Package and service names are identical on the supported distributions.
+# Ubuntu ships the Postfix package and systemd service under these names.
 anro_postfix_package: postfix
 anro_postfix_service: postfix
-# Empty hostname uses the system hostname; empty relayhost means direct delivery.
+
+# Empty means use the target host's discovered fully qualified hostname.
 anro_postfix_myhostname: ""
+
+# A blank relayhost selects normal direct SMTP delivery.
 anro_postfix_relayhost: ""
+
+# Listen only on loopback unless an administrator opts into public SMTP.
 anro_postfix_inet_interfaces: loopback-only
 anro_postfix_inet_protocols: all
 anro_postfix_mynetworks: "127.0.0.0/8, [::1]/128"
 anro_postfix_smtp_tls_security_level: may
 anro_postfix_service_enabled: true
-# Additional main.cf settings override the corresponding defaults below.
+
+# Extra settings override standard main.cf values; native Postfix keys are used.
 anro_postfix_extra_parameters: {}
+
+# Optional Ubuntu packages, e.g. postfix-pcre for regexp lookup tables.
+anro_postfix_additional_packages: []
+
+# Config fragments live directly in /etc/postfix. postmap builds hash .db maps.
+# Files and generated hash databases are root-owned and mode 0600.
+anro_postfix_files: []
+
+# Keep an on-disk copy of main.cf only when a change is required.
+# This is separate from the temporary, best-effort rollback snapshot.
+anro_postfix_backup: false
+
+# Suppress sensitive values from configuration, lookup-map and command logs.
+anro_postfix_secure_logging: true

@@ -1,58 +1,93 @@
 ---
 argument_specs:
   main:
-    short_description: Install and configure Postfix
+    short_description: Install and configure Ubuntu Postfix
+    description:
+      - Installs Postfix on supported Ubuntu LTS releases.
+      - Manages only specified main.cf parameters, optional files, and hash maps.
     options:
       anro_postfix_package:
         type: str
         default: postfix
-        description: Package name
+        description: Ubuntu Postfix package name.
       anro_postfix_service:
         type: str
         default: postfix
-        description: Service name
+        description: Ubuntu Postfix systemd service name.
       anro_postfix_myhostname:
         type: str
         default: ''
-        description: SMTP hostname; empty uses discovered FQDN
+        description: SMTP hostname; empty selects ansible_facts.fqdn.
       anro_postfix_relayhost:
         type: str
         default: ''
-        description: Relay destination; empty means direct delivery
+        description: Relay destination; empty means direct SMTP delivery.
       anro_postfix_inet_interfaces:
         type: str
         default: loopback-only
-        description: Listening interfaces
+        description: Network interfaces on which Postfix accepts SMTP connections.
       anro_postfix_inet_protocols:
         type: str
         default: all
-        description: IP protocol selection
-        choices:
-          - all
-          - ipv4
-          - ipv6
+        choices: [all, ipv4, ipv6]
+        description: IP protocols Postfix may use.
       anro_postfix_mynetworks:
         type: str
         default: 127.0.0.0/8, [::1]/128
-        description: Trusted SMTP client networks
+        description: Networks trusted for relay restrictions.
       anro_postfix_smtp_tls_security_level:
         type: str
         default: may
-        description: Outbound TLS policy
-        choices:
-          - none
-          - may
-          - encrypt
-          - dane
-          - dane-only
-          - fingerprint
-          - verify
-          - secure
+        choices: [none, may, encrypt, dane, dane-only, fingerprint, verify, secure]
+        description: Outbound SMTP TLS security level.
       anro_postfix_service_enabled:
         type: bool
         default: true
-        description: Enable service at boot
+        description: Enable Postfix at boot while keeping the service running.
       anro_postfix_extra_parameters:
         type: dict
         default: {}
-        description: Additional string-valued main.cf parameters; override defaults
+        description:
+          - Additional main.cf parameters, overriding role defaults.
+          - Keys are native Postfix names; values must be single-line strings.
+          - Literal Postfix dollar expressions such as $mydomain are preserved.
+          - The config_directory parameter is prohibited.
+      anro_postfix_additional_packages:
+        type: list
+        elements: str
+        default: []
+        description: Extra Ubuntu package names, such as postfix-pcre.
+      anro_postfix_files:
+        type: list
+        elements: dict
+        default: []
+        description:
+          - Additional root-owned mode 0600 files placed under /etc/postfix.
+          - Only simple base filenames are allowed; main.cf, master.cf and .db names are reserved.
+          - Files with postmap true generate a hash lookup database (.db).
+          - Refer to generated maps using hash:/etc/postfix/NAME in main.cf.
+        options:
+          name:
+            type: str
+            required: true
+            description: Safe base filename under /etc/postfix; no path separators.
+          content:
+            type: str
+            required: true
+            description: File content; use Ansible Vault for any credentials.
+          postmap:
+            type: bool
+            default: false
+            description: Build the Postfix hash database on content change or if absent.
+      anro_postfix_backup:
+        type: bool
+        default: false
+        description:
+          - Save /etc/postfix/main.cf as main.cf.backup before changing main.cf.
+          - Backup is root-owned and mode 0600; the previous backup is replaced.
+      anro_postfix_secure_logging:
+        type: bool
+        default: true
+        description:
+          - Suppress potentially sensitive configuration and lookup-map output.
+          - Disabling this may expose credentials in logs and should only be used for debugging.

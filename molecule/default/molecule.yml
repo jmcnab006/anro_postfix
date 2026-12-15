@@ -1,9 +1,9 @@
 ---
+# Molecule's generated ansible.cfg needs the parent directory in its search path
+# because the role is tested directly from a checkout named anro_postfix.
 ansible:
   cfg:
     defaults:
-      deprecation_warnings: false
-      callbacks_enabled: profile_tasks
       pipelining: true
       roles_path: ${MOLECULE_PROJECT_DIRECTORY}/..
 
@@ -13,7 +13,17 @@ dependency:
 driver:
   name: docker
 
+# Both test hosts use systemd as PID 1; cgroups are required for service tests.
+# Use only a trusted runner because privileged containers expose host resources.
 platforms:
+  - name: postfix-ubuntu2204
+    image: geerlingguy/docker-ubuntu2204-ansible:latest
+    pre_build_image: true
+    privileged: true
+    cgroupns_mode: host
+    volumes:
+      - /sys/fs/cgroup:/sys/fs/cgroup:rw
+    command: /lib/systemd/systemd
   - name: postfix-ubuntu2404
     image: geerlingguy/docker-ubuntu2404-ansible:latest
     pre_build_image: true
@@ -22,14 +32,6 @@ platforms:
     volumes:
       - /sys/fs/cgroup:/sys/fs/cgroup:rw
     command: /lib/systemd/systemd
-  - name: postfix-rocky9
-    image: geerlingguy/docker-rockylinux9-ansible:latest
-    pre_build_image: true
-    privileged: true
-    cgroupns_mode: host
-    volumes:
-      - /sys/fs/cgroup:/sys/fs/cgroup:rw
-    command: /usr/sbin/init
 
 provisioner:
   name: ansible
@@ -37,6 +39,8 @@ provisioner:
 verifier:
   name: ansible
 
+# The second convergence must be a no-op; verify checks the real daemon,
+# effective values, persisted configuration, lookup map, and file permissions.
 scenario:
   test_sequence:
     - dependency

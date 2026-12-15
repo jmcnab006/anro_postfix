@@ -1,14 +1,28 @@
 ---
-- name: Converge
+- name: Converge Postfix on Ubuntu
   hosts: all
   become: true
   gather_facts: true
+  # Exercise the supported role inputs, including an additional lookup table.
+  # The relay address is intentionally unreachable: no mail is actually sent.
   roles:
     - role: anro_postfix
       anro_postfix_myhostname: mail.example.test
       anro_postfix_relayhost: '[relay.example.test]:25'
       anro_postfix_inet_protocols: ipv4
       anro_postfix_smtp_tls_security_level: encrypt
+      anro_postfix_additional_packages:
+        - postfix-pcre
+        # iproute2 supplies ss for independent listener verification.
+        - iproute2
+      anro_postfix_backup: true
+      anro_postfix_files:
+        - name: anro_sender_canonical
+          content: |
+            sender@example.test external@example.test
+          postmap: true
       anro_postfix_extra_parameters:
         message_size_limit: '20480000'
-        myorigin: example.test
+        myorigin: '$mydomain'
+        mydomain: example.test
+        sender_canonical_maps: hash:/etc/postfix/anro_sender_canonical
