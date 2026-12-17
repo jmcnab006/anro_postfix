@@ -30,12 +30,12 @@
   no_log: "{{ anro_postfix_secure_logging | bool }}"
 
 # dict2items exposes each dictionary entry as item.key and item.value.
-# Restrict keys and reject multiline values to prevent configuration injection.
+# Preserve case-sensitive native names and reject multiline configuration injection.
 - name: Validate Postfix parameter names and values
   ansible.builtin.assert:
     that:
-      - item.key is match('^[a-zA-Z][a-zA-Z0-9_]*$')
-#      - item.key is match('^[a-z][a-z0-9_]*$')
+      - item.key is string
+      - item.key is match('^[A-Za-z][A-Za-z0-9_]*\Z')
       - item.value is string
       - item.key != 'config_directory'
       - "'\n' not in item.value and '\r' not in item.value"
@@ -83,36 +83,6 @@
     policy_rc_d: 101
   environment:
     DEBIAN_FRONTEND: noninteractive
-
-# Read only explicit main.cf entries; implicit defaults must still be persisted.
-# -n emits name = value pairs, including empty values. Keep output private
-# because unrelated existing settings may contain sensitive information.
-- name: Read explicit Postfix configuration
-  ansible.builtin.command:
-    argv: [postconf, -n]
-  register: _anro_postfix_current
-  changed_when: false
-  check_mode: false
-  no_log: "{{ anro_postfix_secure_logging | bool }}"
-  when: not ansible_check_mode
-
-# dict2items exposes key/value pairs; membership compares complete lines,
-# not substrings. Initialize the list on every invocation to avoid stale facts.
-- name: Initialize Postfix configuration changes
-  ansible.builtin.set_fact:
-    _anro_postfix_changes: []
-  when: not ansible_check_mode
-
-# Accumulate only missing or differing explicit entries. Postfix canonicalizes
-# whitespace, so inventory values should use the same format as postconf -n.
-- name: Collect changed Postfix parameters
-  ansible.builtin.set_fact:
-    _anro_postfix_changes: "{{ _anro_postfix_changes + [item.key ~ ' = ' ~ item.value] }}"
-  loop: "{{ _anro_postfix_parameters | dict2items }}"
-  when:
-    - not ansible_check_mode
-    - (item.key ~ ' = ' ~ item.value) | trim not in (_anro_postfix_current.stdout_lines | map('trim') | list)
-  no_log: "{{ anro_postfix_secure_logging | bool }}"
 
 # Include the entire deployment in one recovery boundary. The role must
 # activate its own changes synchronously to catch restart failures without

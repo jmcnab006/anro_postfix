@@ -1,0 +1,31 @@
+---
+- name: Introduce manual Postfix configuration drift
+  hosts: all
+  become: true
+  gather_facts: false
+  tasks:
+    # Simulate a stale wrong-case parameter and a formerly managed valid key.
+    # Do not reload the daemon with deliberately incorrect configuration.
+    - name: Add obsolete Postfix parameters
+      ansible.builtin.lineinfile:
+        path: /etc/postfix/main.cf
+        line: "{{ item }}"
+        mode: '0644'
+      loop:
+        - smtp_tls_cafile = /etc/ssl/certs/ca-certificates.crt
+        - smtp_connect_timeout = 99s
+
+    # Change a managed value without reloading the daemon.
+    - name: Corrupt managed Postfix log level
+      ansible.builtin.lineinfile:
+        path: /etc/postfix/main.cf
+        regexp: '^smtp_tls_loglevel\s*='
+        line: smtp_tls_loglevel = 2
+        mode: '0644'
+
+    # Removing a baseline entry must also be repaired by the next converge.
+    - name: Remove managed Postfix CA bundle parameter
+      ansible.builtin.lineinfile:
+        path: /etc/postfix/main.cf
+        regexp: '^smtp_tls_CAfile\s*='
+        state: absent

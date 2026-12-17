@@ -1,7 +1,7 @@
 # anro_postfix
 
-Ubuntu-only Ansible role for installing and configuring Postfix. It preserves
-unmanaged `main.cf` settings using native `postconf`, deploys optional protected
+Ubuntu-only Ansible role for installing and configuring Postfix. It renders
+the entire `main.cf` from a deterministic template, deploys optional protected
 lookup-map source files, and starts/enables the systemd service. Its default
 configuration listens on loopback only and is not an internet-facing SMTP server.
 
@@ -48,6 +48,14 @@ YAML boolean-like values where necessary.
 | `mynetworks` | `127.0.0.0/8, [::1]/128` |
 | `smtp_tls_security_level` | `may` |
 | `smtpd_relay_restrictions` | `permit_mynetworks, permit_sasl_authenticated, defer_unauth_destination` |
+| `myorigin` | `$myhostname` |
+| `mydestination` | `$myhostname, localhost.$mydomain, localhost` |
+| `alias_maps`, `alias_database` | `hash:/etc/aliases` |
+| `recipient_delimiter` | `+` |
+| `mailbox_size_limit` | `0` |
+| `biff`, `append_dot_mydomain` | `no` |
+| `smtp_tls_CAfile` | `/etc/ssl/certs/ca-certificates.crt` |
+| `compatibility_level` | `3.6` |
 
 **Migration:** Move the former individual `anro_postfix_` configuration
 variables into `anro_postfix_conf`, removing their prefix, and move all
@@ -122,11 +130,21 @@ Configure proper certificate validation and DNS as required.
 ## Configuration and backups
 
 The role validates parameter names, types, and single-line values before
-installation. `postconf -n` reads explicitly configured values; only changed
-settings are passed to one `postconf -e` call. Ansible command argument expansion
-is disabled so native Postfix expressions such as `$mydomain` remain literal.
-Unmanaged parameters are preserved. Removing a key from inventory does not
-remove an existing `main.cf` entry; set a replacement explicitly if necessary.
+installation. Parameter names are case-sensitive. The template renders the
+merged dictionary in deterministic case-sensitive order, preserving literal
+Postfix expressions such as `$mydomain`. The template module compares file
+contents and metadata; only a changed configuration or lookup file triggers
+restart. Native `postfix check` still validates the installed configuration.
+
+**Breaking change:** the role owns all of `/etc/postfix/main.cf`. Manual edits,
+package-generated settings and keys absent from the merged dictionary are
+removed. Before upgrading, review `postconf -n` and move required settings
+(including local delivery, TLS certificates, relay and authentication policy)
+into `anro_postfix_conf`. The baseline deliberately uses `$myhostname` rather
+than `/etc/mailname`, pins compatibility to 3.6, and does not configure inbound
+TLS certificates. `master.cf` and undeclared lookup files are not templated or
+removed. Enable `anro_postfix_backup` for migration. The Ubuntu baseline must
+be acceptance-tested on each supported release.
 
 When `anro_postfix_backup: true`, the role copies the previous `main.cf` to
 `/etc/postfix/main.cf.backup` **only on a change**. That backup is root-owned
@@ -145,8 +163,7 @@ map changes before activation, and package installation, queue changes,
 filesystem side effects of `postfix check`, unreachable hosts and concurrent
 external edits are outside the rollback boundary. Run only one configuration
 writer at a time. The role requires a normal enabled or disabled systemd unit.
-Check mode does not fully predict changes; on a fresh host it cannot query
-`postconf`. A fully validated production deployment requires a normal run.
+Check mode does not fully predict changes; the deployment transaction is skipped in check mode. A fully validated production deployment requires a normal run.
 
 ## Molecule Docker test
 
@@ -154,7 +171,9 @@ The `default` scenario tests Ubuntu 22.04, 24.04 and 26.04 with Docker,
 systemd and privileged containers. It verifies package installation, effective
 and explicit Postfix configuration, literal `$mydomain`, an actual hash lookup,
 root-only file/database permissions, the SMTP loopback listener, systemd state,
-and idempotence. A bounded local SMTP receiver on port 2525 verifies delivery
+and idempotence. A side-effect play introduces stale and wrong-case keys,
+changes a managed value and removes a baseline key before reconvergence.
+Verification checks the complete explicit parameter set. A bounded local SMTP receiver on port 2525 verifies delivery
 through Postfix, including the rewritten envelope sender and message body.
 The isolated test uses opportunistic TLS, not mandatory TLS; it never needs
 an external relay.
@@ -179,8 +198,8 @@ a runner tagged `docker-socket` with cgroup support.
 The upstream role targets multiple Linux families and can manage firewall,
 SELinux and transactional-update systems, or reset configs by reinstalling
 Postfix. This role intentionally **does not** implement those capabilities:
-Ubuntu-only package/service behavior and preservation of unmanaged
-configuration are safer and easier to test for this use case. It adopts
+Ubuntu-only package/service behavior and authoritative template
+configuration are intentional for this use case. It adopts
 upstream-style optional extra packages, secure lookup maps, backup settings,
 and log protection without adding cross-distro logic.
 

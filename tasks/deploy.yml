@@ -1,6 +1,6 @@
 ---
 # Refuse alternate or redirected configuration roots: all managed paths must
-# refer to the same trusted directory, including the native postconf writes.
+# refer to the same trusted directory, including the authoritative template destination.
 - name: Read Postfix configuration directory
   ansible.builtin.command:
     argv: [postconf, -h, config_directory]
@@ -119,6 +119,21 @@
         loop_var: anro_postfix_file
         label: "{{ anro_postfix_file.name }}"
 
+    # Render the entire file atomically. The template module compares bytes
+    # and metadata, so removed keys, manual edits and wrong case are repaired.
+    - name: Deploy authoritative Postfix configuration
+      ansible.builtin.template:
+        src: main.cf.j2
+        dest: /etc/postfix/main.cf
+        owner: root
+        group: root
+        mode: '0644'
+      register: _anro_postfix_config_result
+      no_log: "{{ anro_postfix_secure_logging | bool }}"
+      diff: "{{ not (anro_postfix_secure_logging | bool) }}"
+
+    # The private snapshot contains the pre-template bytes, so the persistent
+    # backup can be written after change detection without losing the original.
     - name: Preserve optional previous main.cf
       ansible.builtin.copy:
         src: "{{ _anro_postfix_recovery.path }}/main.cf"
@@ -129,16 +144,7 @@
         mode: '0600'
       when:
         - anro_postfix_backup | bool
-        - _anro_postfix_changes | length > 0
-      no_log: "{{ anro_postfix_secure_logging | bool }}"
-
-    # Keep native dollar expressions literal and apply only differing values.
-    - name: Write changed Postfix parameters
-      ansible.builtin.command:
-        argv: "{{ ['postconf', '-e'] + _anro_postfix_changes }}"
-        expand_argument_vars: false
-      when: _anro_postfix_changes | length > 0
-      changed_when: true
+        - _anro_postfix_config_result is changed
       no_log: "{{ anro_postfix_secure_logging | bool }}"
 
     # Validate even on no-op runs, before activating any new configuration.
@@ -152,7 +158,9 @@
     - name: Activate validated Postfix configuration
       ansible.builtin.systemd_service:
         name: "{{ anro_postfix_service }}"
-        state: "{{ 'restarted' if (_anro_postfix_changes | length > 0 or _anro_postfix_files_changed) else 'started' }}"
+        state: >-
+          {{ 'restarted' if (_anro_postfix_config_result is changed or _anro_postfix_files_changed)
+             else 'started' }}
         enabled: "{{ anro_postfix_service_enabled }}"
 
     # Native status verifies the master process rather than the Ubuntu wrapper.

@@ -13,6 +13,16 @@
       smtp_tls_security_level: may
       smtpd_relay_restrictions: 'permit_mynetworks, permit_sasl_authenticated, defer_unauth_destination'
       message_size_limit: '20480000'
+      smtp_tls_loglevel: '1'
+      smtp_tls_CAfile: /etc/ssl/certs/ca-certificates.crt
+      mydestination: '$myhostname, localhost.$mydomain, localhost'
+      alias_maps: 'hash:/etc/aliases'
+      alias_database: 'hash:/etc/aliases'
+      recipient_delimiter: '+'
+      mailbox_size_limit: '0'
+      biff: 'no'
+      append_dot_mydomain: 'no'
+      compatibility_level: '3.6'
       myorigin: '$mydomain'
       mydomain: example.test
       sender_canonical_maps: hash:/etc/postfix/anro_sender_canonical
@@ -55,6 +65,16 @@
         that: (item.key ~ ' = ' ~ item.value) in anro_postfix_explicit_parameters.stdout_lines
         fail_msg: "Missing explicit parameter {{ item.key }}"
       loop: "{{ anro_postfix_expected_parameters | dict2items }}"
+
+    # Compare the complete explicit key set, not just expected entries. This
+    # detects stale parameters, including the wrong-case CAfile regression.
+    - name: Assert no unmanaged Postfix parameters remain
+      ansible.builtin.assert:
+        that:
+          - >-
+            (anro_postfix_explicit_parameters.stdout_lines
+             | map('regex_replace', ' =.*$', '') | sort(case_sensitive=true) | list)
+            == (anro_postfix_expected_parameters.keys() | sort(case_sensitive=true) | list)
 
     # stat exposes owner/mode for the source and its generated hash database.
     # This nonsecret test map opts into daemon group read access.

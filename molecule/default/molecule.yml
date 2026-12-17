@@ -58,6 +58,8 @@ scenario:
     - create
     - prepare
     - converge
+    - side_effect
+    - converge
     - idempotence
     - verify
     - cleanup

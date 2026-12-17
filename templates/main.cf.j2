@@ -1,0 +1,4 @@
+# Managed by Ansible (anro_postfix). Manual changes will be overwritten.
+{% for parameter, value in _anro_postfix_parameters | dictsort(case_sensitive=true) %}
+{{ parameter }} = {{ value }}
+{% endfor %}

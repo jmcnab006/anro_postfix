@@ -25,6 +25,8 @@
         relayhost: '[127.0.0.1]:2525'
         inet_protocols: ipv4
         message_size_limit: '20480000'
+        smtp_tls_loglevel: '1'
         myorigin: '$mydomain'
         mydomain: example.test
         sender_canonical_maps: hash:/etc/postfix/anro_sender_canonical
+        smtp_tls_CAfile: /etc/ssl/certs/ca-certificates.crt

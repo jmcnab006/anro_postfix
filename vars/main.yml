@@ -14,3 +14,18 @@ anro_postfix_conf_defaults:
   smtp_tls_security_level: may
   # Reject unauthorized relay destinations unless explicitly overridden.
   smtpd_relay_restrictions: "permit_mynetworks, permit_sasl_authenticated, defer_unauth_destination"
+  # Explicit Ubuntu-style local delivery settings replace package-generated
+  # main.cf entries. Do not depend on a debconf-generated /etc/mailname.
+  myorigin: "$myhostname"
+  mydestination: "$myhostname, localhost.$mydomain, localhost"
+  alias_maps: "hash:/etc/aliases"
+  alias_database: "hash:/etc/aliases"
+  recipient_delimiter: "+"
+  mailbox_size_limit: "0"
+  biff: "no"
+  append_dot_mydomain: "no"
+  # Use Ubuntu's system trust bundle for outbound TLS. Do not assume that
+  # package-generated inbound snakeoil certificates are suitable for production.
+  smtp_tls_CAfile: /etc/ssl/certs/ca-certificates.crt
+  # Pin the compatibility policy to the oldest supported Postfix release.
+  compatibility_level: "3.6"
